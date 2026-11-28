@@ -1,0 +1,29 @@
+{
+  "name": "imscp/monsta-ftp",
+  "version": "2.0.0",
+  "type": "imscp-tool",
+  "license": "LGPL-2.1-only",
+  "description": "Provides the MonstaFTP Web-based FTP client for i-MSCP",
+  "keywords": [
+    "iMSCP",
+    "tools",
+    "ftp",
+    "monstaftp"
+  ],
+  "homepage": "https://www.i-mscp.net/",
+  "authors": [
+    {
+      "name": "Laurent Declercq",
+      "email": "l.declercq@nuxwin.com",
+      "homepage": "https://www.i-mscp.net"
+    }
+  ],
+  "config": {
+    "sort-packages": true
+  },
+  "require": {
+    "php": "^7.2.5",
+    "imscp/composer-installers": "^1.0",
+    "saygoweb/monsta-ftp": "1.8.8"
+  }
+}

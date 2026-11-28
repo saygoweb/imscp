@@ -52,6 +52,32 @@
       }
     },
     {
+      "type": "package",
+      "package": {
+        "name": "saygoweb/monsta-ftp",
+        "version": "1.8.8",
+        "type": "library",
+        "description": "MonstaFTP 1.x (the last open source release), from the saygoweb/Monsta-FTP fork",
+        "license": "GPL-3.0-only",
+        "dist": {
+          "type": "zip",
+          "url": "https://github.com/saygoweb/Monsta-FTP/archive/da9e33ab424ed84a452aebb37b0c96fe04e51925.zip"
+        },
+        "source": {
+          "type": "git",
+          "url": "https://github.com/saygoweb/Monsta-FTP.git",
+          "reference": "da9e33ab424ed84a452aebb37b0c96fe04e51925"
+        }
+      }
+    },
+    {
+      "type": "path",
+      "url": "composer-packages/monsta-ftp",
+      "options": {
+        "symlink": false
+      }
+    },
+    {
       "type": "vcs",
       "url": "https://github.com/saygoweb/rainloop.git",
       "no-api": true
@@ -165,6 +191,9 @@
         "Patch for Zend_Navigation component (isActive() implementation for URI page)": "patches/003_zend_navigation_patch",
         "Patch for Zend_Validate_File_Upload validator (count() fix)": "patches/004_zend_validate_file_upload.patch",
         "Patch for Zend_Validate_File_Count validator (count() fix)": "patches/005_zend_validate_file_count.patch"
+      },
+      "saygoweb/monsta-ftp": {
+        "Security fixes for MonstaFTP 1.8.8 (language file include, SSRF, CSRF, session fixation, saved credentials, escaping)": "patches/monsta-ftp/001-security-fixes.patch"
       }
     }
   }
