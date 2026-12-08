@@ -901,6 +901,41 @@ sub buildConfFile
 
 =over 4
 
+=item getPhpFpmTplVars( )
+
+ The template variables of the panel's PHP-FPM pool, which the tools' pools
+ share
+
+ Return hashref
+
+=cut
+
+sub getPhpFpmTplVars
+{
+    my ( $self ) = @_;
+
+    my $user = $::imscpConfig{'SYSTEM_USER_PREFIX'}
+        . $::imscpConfig{'SYSTEM_USER_MIN_UID'};
+
+    {
+        CHKROOTKIT_LOG            => $::imscpConfig{'CHKROOTKIT_LOG'},
+        CONF_DIR                  => $::imscpConfig{'CONF_DIR'},
+        DOMAIN                    => ::setupGetQuestion( 'BASE_SERVER_VHOST' ),
+        DISTRO_OPENSSL_CNF        => $::imscpConfig{'DISTRO_OPENSSL_CNF'},
+        DISTRO_CA_BUNDLE          => $::imscpConfig{'DISTRO_CA_BUNDLE'},
+        FRONTEND_FCGI_CHILDREN    => $self->{'config'}->{'PHP_FPM_MAX_CHILDREN'},
+        FRONTEND_FCGI_MAX_REQUEST => $self->{'config'}->{'PHP_FPM_MAX_REQUESTS'},
+        FRONTEND_GROUP            => $user,
+        FRONTEND_USER             => $user,
+        HOME_DIR                  => $::imscpConfig{'GUI_ROOT_DIR'},
+        MTA_VIRTUAL_MAIL_DIR      => Servers::mta->factory()->{'config'}->{'MTA_VIRTUAL_MAIL_DIR'},
+        PEAR_DIR                  => $self->{'config'}->{'PHP_PEAR_DIR'},
+        RKHUNTER_LOG              => $::imscpConfig{'RKHUNTER_LOG'},
+        TIMEZONE                  => ::setupGetQuestion( 'TIMEZONE' ),
+        WEB_DIR                   => $::imscpConfig{'GUI_ROOT_DIR'}
+    };
+}
+
 =item _init( )
 
  Initialize instance
@@ -1943,30 +1978,9 @@ sub _buildPhpConfig
     my $rs = $self->{'events'}->trigger( 'beforeFrontEndBuildPhpConfig' );
     return $rs if $rs;
 
-    my $user = $::imscpConfig{'SYSTEM_USER_PREFIX'}
-        . $::imscpConfig{'SYSTEM_USER_MIN_UID'};
-    my $group = $::imscpConfig{'SYSTEM_USER_PREFIX'}
-        . $::imscpConfig{'SYSTEM_USER_MIN_UID'};
-
     $rs = $self->buildConfFile(
         "$self->{'cfgDir'}/php-fpm.conf",
-        {
-            CHKROOTKIT_LOG            => $::imscpConfig{'CHKROOTKIT_LOG'},
-            CONF_DIR                  => $::imscpConfig{'CONF_DIR'},
-            DOMAIN                    => ::setupGetQuestion( 'BASE_SERVER_VHOST' ),
-            DISTRO_OPENSSL_CNF        => $::imscpConfig{'DISTRO_OPENSSL_CNF'},
-            DISTRO_CA_BUNDLE          => $::imscpConfig{'DISTRO_CA_BUNDLE'},
-            FRONTEND_FCGI_CHILDREN    => $self->{'config'}->{'PHP_FPM_MAX_CHILDREN'},
-            FRONTEND_FCGI_MAX_REQUEST => $self->{'config'}->{'PHP_FPM_MAX_REQUESTS'},
-            FRONTEND_GROUP            => $group,
-            FRONTEND_USER             => $user,
-            HOME_DIR                  => $::imscpConfig{'GUI_ROOT_DIR'},
-            MTA_VIRTUAL_MAIL_DIR      => Servers::mta->factory()->{'config'}->{'MTA_VIRTUAL_MAIL_DIR'},
-            PEAR_DIR                  => $self->{'config'}->{'PHP_PEAR_DIR'},
-            RKHUNTER_LOG              => $::imscpConfig{'RKHUNTER_LOG'},
-            TIMEZONE                  => ::setupGetQuestion( 'TIMEZONE' ),
-            WEB_DIR                   => $::imscpConfig{'GUI_ROOT_DIR'}
-        },
+        $self->getPhpFpmTplVars(),
         {
             destination => "/usr/local/etc/imscp_panel/php-fpm.conf",
             user        => $::imscpConfig{'ROOT_USER'},
@@ -2029,6 +2043,15 @@ sub _buildHttpdConfig
             mode        => 0644
         }
     );
+
+    # Build FastCGI parameters file
+    $rs = $self->buildConfFile( "$self->{'cfgDir'}/imscp_fastcgi_params.nginx", {}, {
+        destination => "$self->{'config'}->{'HTTPD_CONF_DIR'}/imscp_fastcgi_params.conf",
+        user        => $::imscpConfig{'ROOT_USER'},
+        group       => $::imscpConfig{'ROOT_GROUP'},
+        mode        => 0644
+    } );
+    return $rs if $rs;
 
     # Build FastCGI configuration file
     $rs = $self->buildConfFile( "$self->{'cfgDir'}/imscp_fastcgi.nginx", {}, {
@@ -2349,6 +2372,13 @@ sub _deconfigureHTTPD
     if ( -f "$self->{'config'}->{'HTTPD_CONF_DIR'}/imscp_fastcgi.conf" ) {
         $rs = iMSCP::File->new(
             filename => "$self->{'config'}->{'HTTPD_CONF_DIR'}/imscp_fastcgi.conf"
+        )->delFile();
+        return $rs if $rs;
+    }
+
+    if ( -f "$self->{'config'}->{'HTTPD_CONF_DIR'}/imscp_fastcgi_params.conf" ) {
+        $rs = iMSCP::File->new(
+            filename => "$self->{'config'}->{'HTTPD_CONF_DIR'}/imscp_fastcgi_params.conf"
         )->delFile();
         return $rs if $rs;
     }

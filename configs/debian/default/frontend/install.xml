@@ -13,9 +13,12 @@
     <copy_config>${SYSTEM_CONF}/frontend/frontend.data.dist</copy_config>
     <copy_config mode="0750">${LOCAL_USR_LIB}/imscp_panel/imscp_panel_reopenlogs</copy_config>
     <copy_config>${SYSTEM_CONF}/frontend/imscp_fastcgi.nginx</copy_config>
+    <copy_config>${SYSTEM_CONF}/frontend/imscp_fastcgi_params.nginx</copy_config>
     <copy_config>${ROOT_CONF}/logrotate.d/imscp_panel</copy_config>
     <copy_config>${SYSTEM_CONF}/frontend/imscp_php.nginx</copy_config>
     <copy_config>${SYSTEM_CONF}/frontend/nginx.nginx</copy_config>
     <copy_config>${SYSTEM_CONF}/frontend/php.ini</copy_config>
     <copy_config>${SYSTEM_CONF}/frontend/php-fpm.conf</copy_config>
+    <copy_config>${SYSTEM_CONF}/frontend/tools-php-fpm.conf</copy_config>
+    <copy_config>${SYSTEM_CONF}/frontend/tools-pool.conf</copy_config>
 </install>
