@@ -37,6 +37,7 @@ use iMSCP::File;
 use iMSCP::TemplateParser qw/ getBloc replaceBloc process /;
 use Scalar::Defer 'lazy';
 use Servers::sqld;
+use Package::FrontEnd::ToolsPhp;
 use parent 'Common::Object';
 
 =head1 DESCRIPTION
@@ -78,10 +79,26 @@ sub install
 
     local $CWD = $::imscpConfig{'GUI_ROOT_DIR'};
 
-    my $rs ||= $self->_buildConfigFiles();
+    my $rs = Package::FrontEnd::ToolsPhp->getInstance()->addTool(
+        'phpmyadmin', $self->phpRequirements()
+    );
+    $rs ||= $self->_buildConfigFiles();
     $rs ||= $self->_buildHttpdConfigFile();
     $rs ||= $self->_setupDatabase();
     $rs ||= $self->_setupSqlUser();
+}
+
+=item phpRequirements( )
+
+ The PHP this tool runs on, apart from the panel's
+
+ Return hashref
+
+=cut
+
+sub phpRequirements
+{
+    { version => '8.4' };
 }
 
 =item postinstall( )
@@ -391,7 +408,10 @@ sub _buildHttpdConfigFile
     my $file = iMSCP::File->new( filename => '/etc/nginx/imscp_pma.conf' );
     return 1 unless defined( my $fileC = $file->getAsRef());
 
-    ${ $fileC } = process( { GUI_ROOT_DIR => $CWD }, ${ $fileC } );
+    ${ $fileC } = process( {
+        GUI_ROOT_DIR     => $CWD,
+        PHP_FASTCGI_PASS => Package::FrontEnd::ToolsPhp->getInstance()->socketFor( 'phpmyadmin' )
+    }, ${ $fileC } );
 
     $file->save();
 }
