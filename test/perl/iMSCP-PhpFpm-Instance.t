@@ -215,4 +215,26 @@ subtest 'find() lists instances on disk' => sub {
     is_deeply [ map { $_->version } @found ], [ '7.4', '8.4' ], 'only ours, sorted';
 };
 
+subtest 'refreshUnit() re-derives the unit from a changed distribution unit' => sub {
+    my ( $root, $svc, $roots ) = sandbox();
+    my $i = iMSCP::PhpFpm::Instance->new( version => '8.4', name => 'imscp_tools', %{ $roots } );
+    $i->ensure( %tpl );
+    unlike slurp( $i->unitPath ), qr/^LimitNOFILE=4242$/m, 'not there yet';
+
+    my $distro = "$root/lib/systemd/system/php8.4-fpm.service";
+    ( my $changed = slurp( $distro )) =~ s/^(\[Service\]\n)/$1LimitNOFILE=4242\n/m or die 'no [Service]';
+    spew( $distro, $changed );
+    @{ $svc->{calls} } = ();
+    ok $i->refreshUnit(), 'refreshUnit ok';
+    like slurp( $i->unitPath ), qr/^LimitNOFILE=4242$/m, 'unit rewritten from the distribution unit';
+    like slurp( $i->unitPath ), qr{--fpm-config \Q$root\E/etc/php/8\.4-imscp_tools/fpm/php-fpm\.conf}, 'still derived';
+    is_deeply $svc->{calls}, [ [ 'daemonReload' ] ], 'daemon reloaded';
+
+    unlink $distro or die $!;
+    ok !eval { $i->refreshUnit(); 1 }, 'dies without a distribution unit';
+    $svc->{systemd} = 0;
+    spew( $distro, $changed );
+    ok !eval { $i->refreshUnit(); 1 }, 'dies when not systemd';
+};
+
 done_testing();

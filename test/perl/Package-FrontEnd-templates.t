@@ -61,7 +61,8 @@ subtest 'tools-php-fpm.conf' => sub {
     );
     unlike $conf, qr/\{[A-Z_]+\}/, 'no placeholder left';
     like $conf, qr{^pid = /run/imscp/tools/php8\.4-fpm\.pid$}m;
-    like $conf, qr{^error_log = /var/log/php8\.4-fpm-imscp_tools\.log$}m;
+    like $conf, qr{^error_log = syslog$}m, 'logs to syslog: nothing to rotate';
+    like $conf, qr{^syslog\.ident = php8\.4-fpm-imscp_tools$}m;
     like $conf, qr{^include = /etc/php/8\.4-imscp_tools/fpm/pool\.d/\*\.conf$}m;
 };
 

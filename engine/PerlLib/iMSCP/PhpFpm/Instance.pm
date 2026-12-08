@@ -150,6 +150,26 @@ sub ensure
     1;
 }
 
+=item refreshUnit( )
+
+ Re-derive the unit from the distribution's, which a package upgrade may have
+ changed, write it and reload systemd
+
+=cut
+
+sub refreshUnit
+{
+    my ( $self ) = @_;
+
+    $self->_service()->isSystemd() or croak( sprintf(
+        "The %s PHP-FPM instance can only be built under systemd", $self->serviceName()
+    ));
+
+    _write( $self->unitPath(), $self->_deriveUnit(), 1 );
+    $self->_service()->getProvider()->daemonReload();
+    1;
+}
+
 =item setPool( $pool, $content )
 
 =cut

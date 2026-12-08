@@ -129,10 +129,13 @@ locations.
 **Instance files.** `php.ini` from the panel's template
 (`configs/debian/default/frontend/php.ini`), with
 `opcache.memory_consumption = 128` and `opcache.max_accelerated_files = 20000`
-(the panel's 64 / 7000 are sized for the panel alone). `php-fpm.conf`: a new
+(the panel's 64 / 7000 are sized for the panel alone), and
+`opcache.validate_timestamps = 1` with `opcache.revalidate_freq = 60` (the
+panel never revalidates, so a file cache would never see an edited file).
+`php-fpm.conf`: a new
 template `configs/debian/default/frontend/tools-php-fpm.conf` — `[global]` with
 `pid = /run/imscp/tools/php<version>-fpm.pid`,
-`error_log = /var/log/php<version>-fpm-imscp_tools.log`, and
+`error_log = syslog` (ident `php<version>-fpm-imscp_tools`; nothing to rotate), and
 `include = <instance fpm dir>/pool.d/*.conf`.
 
 **Pool file** from a new template

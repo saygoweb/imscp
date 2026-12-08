@@ -126,6 +126,9 @@ subtest 'apply() builds one instance per version and one pool per tool' => sub {
     my $ini = slurp( $i84->fpmDir . '/php.ini' );
     like $ini, qr/^opcache\.memory_consumption = 128$/m;
     like $ini, qr/^opcache\.max_accelerated_files = 20000$/m;
+    like $ini, qr/^opcache\.validate_timestamps = 1$/m, 'edited files are seen';
+    like $ini, qr/^opcache\.revalidate_freq = 60$/m, 'within a minute';
+    unlike $ini, qr/^opcache\.validate_timestamps = 0$/m, 'no second validate_timestamps line';
 
     my %started = map { $_->[1] => 1 } grep { $_->[0] eq 'start' } @{ $svc->{calls} };
     ok $started{'php8.4-fpm-imscp_tools'} && $started{'php7.4-fpm-imscp_tools'}, 'both started';
@@ -142,7 +145,8 @@ subtest 'no file cache on 8.0 even when asked' => sub {
 
 subtest 'forbidden and malformed declarations are refused' => sub {
     my ( $tp ) = fresh();
-    isnt $tp->addTool( 'x', { version => '8.4', php_values => { user => 'root' } } ), 0, 'user';
+    isnt $tp->addTool( 'forbiddentool', { version => '8.4', php_values => { user => 'root' } } ), 0, 'user';
+    like iMSCP::Debug::getLastError(), qr/'forbiddentool'.*user/, 'a forbidden key names the tool and the key';
     isnt $tp->addTool( 'x', { version => '8.4', php_admin_values => { open_basedir => '/' } } ), 0, 'open_basedir';
     isnt $tp->addTool( 'x', { version => '8.4', php_values => { 'listen.mode' => '0666' } } ), 0, 'listen.*';
     isnt $tp->addTool( 'x', { version => '8.4', php_values => { a => "1\nuser = root" } } ), 0, 'newline in value';
@@ -355,6 +359,91 @@ subtest 'uninstall() removes every tools instance and the caches' => sub {
     ok !-e "$root/cache/imscp_tools", 'caches gone';
     ok !-e "$root/run/imscp/tools", 'run dir gone';
     ok -d "$root/etc/php/8.4-chat", 'plugin pool untouched';
+};
+
+subtest 'one instance failing to stop does not keep the others from starting' => sub {
+    my ( $tp, $root, $svc ) = fresh();
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    $tp->addTool( 'monstaftp', { version => '7.4' } );
+    is $tp->apply(), 0;
+
+    $tp = rerun( $tp );
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    $tp->addTool( 'monstaftp', { version => '7.4' } );
+    $svc->{fail}{stop}{'php7.4-fpm-imscp_tools'} = 1;
+    @{ $svc->{calls} } = ();
+    isnt $tp->apply(), 0, 'apply fails';
+    like iMSCP::Debug::getLastError(), qr/php7\.4-fpm-imscp_tools/, 'names the service that failed to stop';
+    ok grep( { $_->[0] eq 'start' && $_->[1] eq 'php8.4-fpm-imscp_tools' } @{ $svc->{calls} } ), '8.4 still started';
+};
+
+subtest 'a stale instance failing to stop does not keep the kept ones from starting' => sub {
+    my ( $tp, $root, $svc ) = fresh();
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    $tp->addTool( 'monstaftp', { version => '7.4' } );
+    is $tp->apply(), 0;
+
+    $tp = rerun( $tp );
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    $svc->{fail}{stop}{'php7.4-fpm-imscp_tools'} = 1;
+    @{ $svc->{calls} } = ();
+    isnt $tp->apply(), 0, 'apply fails';
+    like iMSCP::Debug::getLastError(), qr/php7\.4-fpm-imscp_tools/, 'names the stale service';
+    ok grep( { $_->[0] eq 'start' && $_->[1] eq 'php8.4-fpm-imscp_tools' } @{ $svc->{calls} } ), '8.4 still started';
+};
+
+subtest 'session dirs of tools no longer declared are removed; others are left alone' => sub {
+    my ( $tp, $root ) = fresh();
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    $tp->addTool( 'monstaftp', { version => '7.4' } );
+    is $tp->apply(), 0;
+    make_path( "$root/web/data/sessions/notatool" );
+
+    $tp = rerun( $tp );
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    is $tp->apply(), 0;
+    ok -d "$root/web/data/sessions/phpmyadmin", 'declared tool kept';
+    ok !-e "$root/web/data/sessions/monstaftp", 'undeclared tool removed';
+    ok -d "$root/web/data/sessions/notatool", 'a dir that was never a pool is kept';
+};
+
+subtest 'uninstall() removes the tools session dirs' => sub {
+    my ( $tp, $root ) = fresh();
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    $tp->addTool( 'monstaftp', { version => '7.4' } );
+    is $tp->apply(), 0;
+    make_path( "$root/web/data/sessions/notatool" );
+    is $tp->uninstall(), 0;
+    ok !-e "$root/web/data/sessions/$_", "$_ sessions gone" for qw/ phpmyadmin monstaftp /;
+    ok -d "$root/web/data/sessions/notatool", 'other dirs kept';
+};
+
+subtest 'cache parents made under a restrictive umask are reachable' => sub {
+    my $umask = umask( 077 );
+    my ( $tp, $root ) = fresh();
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    my $rs = $tp->apply();
+    umask( $umask );
+    is $rs, 0;
+    my $mode = sub { sprintf( '%04o', ( stat( $_[0] ))[2] & 07777 ) };
+    is $mode->( "$root/cache" ), '0755', 'parent 0755';
+    is $mode->( "$root/cache/imscp_tools" ), '0755', 'cache root 0755';
+    is $mode->( "$root/cache/imscp_tools/phpmyadmin" ), '0700', 'leaf 0700';
+};
+
+subtest 'dpkgPostInvokeTasks re-derives the unit before restarting' => sub {
+    my %pkg = ( '8.4' => '1:8.4.1-1' );
+    my ( $tp, $root, $svc ) = fresh( packageVersion => sub { $pkg{ $_[0] } } );
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    is $tp->apply(), 0;
+
+    $tp = rerun( $tp );
+    my $distro = "$root/lib/systemd/system/php8.4-fpm.service";
+    ( my $changed = slurp( $distro )) =~ s/^(\[Service\]\n)/$1LimitNOFILE=4242\n/m or die 'no [Service]';
+    spew( $distro, $changed );
+    $pkg{'8.4'} = '1:8.4.2-1';
+    is $tp->dpkgPostInvokeTasks(), 0;
+    like slurp( instance( $root, '8.4' )->unitPath ), qr/^LimitNOFILE=4242$/m, 'unit rewritten';
 };
 
 done_testing();

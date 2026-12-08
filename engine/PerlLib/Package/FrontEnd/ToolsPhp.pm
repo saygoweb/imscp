@@ -19,12 +19,12 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
 package Package::FrontEnd::ToolsPhp;
 
 use strict;
 use warnings;
-use Carp 'croak';
 use File::Path qw/ make_path remove_tree /;
 use iMSCP::Debug qw/ debug error /;
 use iMSCP::PhpFpm::Instance;
@@ -164,6 +164,7 @@ sub dpkgPostInvokeTasks
             if ( $installed ne ( _read( $instance->confDir() . "/$RECORD" ) // '' ) ) {
                 debug( sprintf( "Restarting %s: PHP package changed", $instance->serviceName()));
                 $self->_emptyCache( $_ ) for $instance->pools();
+                $instance->refreshUnit();
                 $instance->restart();
                 _spew( $instance->confDir() . "/$RECORD", $installed );
             }
@@ -191,7 +192,12 @@ sub uninstall
 
     local $@;
     eval {
-        $_->remove() for $self->_find();
+        my $sessionsDir = $self->_sessionsDir();
+        for my $instance ( $self->_find()) {
+            my @pools = $instance->pools();
+            $instance->remove();
+            remove_tree( map { "$sessionsDir/$_" } @pools );
+        }
         remove_tree( $self->{'cacheRoot'}, $self->{'runDir'} );
     };
     if ( $@ ) {
@@ -250,6 +256,17 @@ sub _instance
     iMSCP::PhpFpm::Instance->new( $self->_instanceArgs(), version => $version );
 }
 
+# The tools' session dirs: WEB_DIR is GUI_ROOT_DIR. Not through _tplVars(),
+# which needs the setup dialog, so that uninstall() can run without it.
+sub _sessionsDir
+{
+    my ( $self ) = @_;
+
+    my $webDir = $self->{'tplVars'} ? $self->{'tplVars'}->{'WEB_DIR'} : $::imscpConfig{'GUI_ROOT_DIR'};
+    defined $webDir && length $webDir or die( "Couldn't determine the panel's root directory\n" );
+    "$webDir/data/sessions";
+}
+
 sub _tplVars
 {
     my ( $self ) = @_;
@@ -292,8 +309,13 @@ sub _apply
 
     # The root and its parents must stay reachable by the front-end user; only
     # each tool's leaf is private.
-    make_path( $self->{'cacheRoot'}, { mode => 0755 } );
-    chmod( 0755, $self->{'cacheRoot'} ) or die( "Couldn't chmod $self->{'cacheRoot'}: $!\n" );
+    for my $dir ( make_path( $self->{'cacheRoot'}, { mode => 0755 } ), $self->{'cacheRoot'} ) {
+        chmod( 0755, $dir ) or die( "Couldn't chmod $dir: $!\n" );
+    }
+
+    # Pools of the tools instances before this run: only their session dirs
+    # are this coordinator's to remove.
+    my %oldPools = map { map { $_ => 1 } $_->pools() } $self->_find();
 
     my @kept;
     for my $version ( sort keys %byVersion ) {
@@ -316,7 +338,7 @@ sub _apply
 
         my %wanted = map { $_ => 1 } @{ $byVersion{$version} };
         for my $tool ( @{ $byVersion{$version} } ) {
-            my $sessionDir = "$vars->{'WEB_DIR'}/data/sessions/$tool";
+            my $sessionDir = $self->_sessionsDir() . "/$tool";
             make_path( $sessionDir, { mode => 0700 } );
             $self->{'chown'}->( $user, $group, $sessionDir );
 
@@ -339,29 +361,45 @@ sub _apply
     # that moved version has its socket path served by the old master until it
     # stops, and FPM unlinks its listen sockets on shutdown, so stopping the old
     # master after starting the new one would take the new socket with it.
+    # One that fails to stop does not keep the others from starting.
+    my @failed;
     for my $instance ( $self->_find()) {
-        $instance->stop() if $instance->isRunning();
+        local $@;
+        eval {
+            $instance->stop() if $instance->isRunning();
+            1;
+        } or do {
+            chomp( my $why = $@ );
+            push @failed, sprintf( "%s (stop): %s", $instance->serviceName(), $why );
+        };
     }
 
     # Instances of versions no tool asked for this run.
     for my $instance ( $self->_find()) {
         next if $byVersion{ $instance->version() };
         debug( sprintf( "Removing %s: no tool uses PHP %s any more", $instance->serviceName(), $instance->version()));
-        $instance->remove();
+        local $@;
+        eval {
+            $instance->remove();
+            1;
+        } or do {
+            chomp( my $why = $@ );
+            push @failed, sprintf( "%s (remove): %s", $instance->serviceName(), $why );
+        };
     }
 
-    # Caches of tools no longer declared.
+    # Caches and session dirs of tools no longer declared.
     if ( opendir( my $dh, $self->{'cacheRoot'} ) ) {
         for my $dir ( grep { /^[a-z0-9_-]+$/ && !$tools->{$_} } readdir( $dh ) ) {
             remove_tree( "$self->{'cacheRoot'}/$dir" );
         }
         closedir( $dh );
     }
+    remove_tree( map { $self->_sessionsDir() . "/$_" } grep { !$tools->{$_} } sort keys %oldPools );
 
     # Start each kept instance; one that fails does not keep the others down.
     # The package version is recorded only for an instance that started, so
     # dpkgPostInvokeTasks() tries again for the others.
-    my @failed;
     for my $instance ( @kept ) {
         my $record = $instance->confDir() . "/$RECORD";
         local $@;
@@ -377,7 +415,7 @@ sub _apply
         };
     }
 
-    die( sprintf( "Couldn't start the tools PHP-FPM instances:\n%s\n", join( "\n", @failed ))) if @failed;
+    die( sprintf( "Couldn't stop or start the tools PHP-FPM instances:\n%s\n", join( "\n", @failed ))) if @failed;
     1;
 }
 
@@ -442,6 +480,13 @@ sub _toolsPhpIni
         or die( "php.ini template has no opcache.memory_consumption line\n" );
     $ini =~ s/^opcache\.max_accelerated_files\s*=.*$/opcache.max_accelerated_files = 20000/m
         or die( "php.ini template has no opcache.max_accelerated_files line\n" );
+
+    # The panel's never revalidates; a tool's file cache would then never see
+    # an edited file, even across a restart.
+    $ini =~ s/^opcache\.validate_timestamps\s*=.*$/opcache.validate_timestamps = 1/m
+        or die( "php.ini template has no opcache.validate_timestamps line\n" );
+    $ini =~ s/^;?opcache\.revalidate_freq\s*=.*$/opcache.revalidate_freq = 60/m
+        or die( "php.ini template has no opcache.revalidate_freq line\n" );
     $ini;
 }
 
