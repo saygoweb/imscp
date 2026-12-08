@@ -193,7 +193,12 @@ separate work and becomes a one-line version change.
 Roundcube's and RainLoop's Handler and `nginx.conf` live in the
 `saygoweb/roundcube` and `saygoweb/rainloop` forks: each gets a commit for
 `phpRequirements`, `addTool` and `{PHP_FASTCGI_PASS}`, with its `"php"`
-requirement removed; `gui/composer.json`'s pinned reference then moves.
+requirement removed. Setup resolves these forks at install time (Roundcube
+from the `1.3.x-sgw` branch, RainLoop from `^1.0` tags), so the fork commits
+go on new branches — `1.3.x-sgw-tools-php` and `tools-php` — that installs from
+`main` never resolve; `Roundcube.pm` and `RainLoop.pm` move their version
+constraints to `dev-1.3.x-sgw-tools-php` and `dev-tools-php`. Tagging them is
+a follow-up after merge.
 phpMyAdmin and MonstaFTP are in-tree (`gui/composer-packages/`).
 
 Order (each independently releasable):
@@ -213,9 +218,10 @@ predate this build the instances, then (same run) the tool nginx files point at
 them; nginx is reloaded after both. Old tool sessions in `data/sessions/` are
 left for the panel's GC (users log in to tools once more).
 
-**Runtime directory.** `/etc/tmpfiles.d/imscp_tools.conf` creates
-`/run/imscp/tools` (`root`, `0755`) at boot, as `imscp_panel.conf` does; the
-coordinator also creates it during setup.
+**Runtime directory.** A `d /run/imscp/tools 0755 root root` line is added to
+the existing `/etc/tmpfiles.d/imscp_panel.conf` (which already creates
+`/run/imscp`), so it exists at boot; the coordinator also creates it during
+setup.
 
 **PHP package upgrades.** apt restarts only the stock `php<version>-fpm`.
 FrontEnd's `dpkgPostInvokeTasks` also calls `ToolsPhp->dpkgPostInvokeTasks()`,
@@ -236,8 +242,9 @@ version.
 
 **Uninstall.** A tool deselected in the dialog: its pool is removed on the next
 run, its instance too if it was the last pool. i-MSCP uninstalled
-(`FrontEnd::uninstall`): every `imscp_tools` instance is removed, with the
-tmpfiles entry and `/run/imscp/tools`. Nothing in `/etc/php/<version>` and no
+(`FrontEnd::uninstall`): every `imscp_tools` instance is removed, with
+`/run/imscp/tools` and the tools' file caches (the tmpfiles file goes with the
+panel's, as today). Nothing in `/etc/php/<version>` and no
 plugin pool is touched.
 
 ### 5. Testing
@@ -263,11 +270,14 @@ Tests under `test/perl/`, run with
   - undeclared pools and empty instances removed;
   - version not installed fails naming the tool;
   - dpkg check restarts (and empties caches) only on a package version change.
-- CI image smoke test (`docker/ci/smoke-test.sh`, full install, systemd as PID
-  1): `php8.4-fpm-imscp_tools` and `php7.4-fpm-imscp_tools` active; each tool
-  socket served by the right binary (`/proc/<pid>/exe`); each tool's URL answers
-  through nginx without 502; `imscp_panel.sock` has only the panel pool; a
+- `test/tools-php-check.sh`, run as root inside an installed i-MSCP (the CI
+  image installs no tools — its preseed sets every tool package to `No` — so it
+  runs on a dev stack installed with all four tools): `php8.4-fpm-imscp_tools`
+  and `php7.4-fpm-imscp_tools` active; each installed tool's socket served by
+  the right binary (`/proc/<pid>/exe`); each installed tool's URL answers
+  through nginx without 502; `imscp_panel.sock` has only the panel pool. A
   second `imscp-reconfigure` changes nothing; `test/panel-sweep.sh` still
-  passes.
+  passes. The CI smoke test additionally checks that no `imscp_tools` instance
+  exists when no tool is installed.
 - Manual on a dev stack: real use of each tool from the panel; `apt install
   --reinstall php8.4-fpm` and confirm the phpMyAdmin instance was restarted.
