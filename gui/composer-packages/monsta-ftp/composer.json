@@ -1,6 +1,6 @@
 {
   "name": "imscp/monsta-ftp",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "imscp-tool",
   "license": "LGPL-2.1-only",
   "description": "Provides the MonstaFTP Web-based FTP client for i-MSCP",
@@ -22,7 +22,6 @@
     "sort-packages": true
   },
   "require": {
-    "php": "^7.2.5",
     "imscp/composer-installers": "^1.0",
     "saygoweb/monsta-ftp": "1.8.8"
   }

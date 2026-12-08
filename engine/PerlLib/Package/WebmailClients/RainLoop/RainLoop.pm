@@ -45,8 +45,11 @@ use subs qw/
 # Resolved from the saygoweb/rainloop fork declared as a vcs repository in
 # gui/composer.json. The i-MSCP/rainloop repository is gone, so the Packagist
 # releases can no longer be downloaded; the fork carries the same 1.0.x tags.
+# 2.0.0 is 1.0.2 running on its own tools PHP pool (tools-php branch). ^2.0
+# so that installs from a panel without the tools pools, which require ^1.0,
+# never pick it up.
 my $packageVersionConstraint = $ENV{'IMSCP_PKG_DEVELOPMENT'}
-    ? 'dev-dev' : '^1.0';
+    ? 'dev-tools-php' : '^2.0';
 
 =head1 DESCRIPTION
 

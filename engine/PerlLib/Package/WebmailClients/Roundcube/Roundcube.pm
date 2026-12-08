@@ -47,8 +47,9 @@ use subs qw/
 # imscp/roundcube-plugin-installer, which Packagist only ever published as
 # Composer 1 builds. Composer derives 'dev-1.3.x-sgw' from the branch name
 # rather than the '1.3.x-dev' that a branch named '1.3.x' would give.
+# The branch carries the tool-PHP changes (own PHP-FPM pool).
 my $packageVersionConstraint = $ENV{'IMSCP_PKG_DEVELOPMENT'}
-    ? 'dev-1.3.x-sgw' : 'dev-1.3.x-sgw';
+    ? 'dev-1.3.x-sgw-tools-php' : 'dev-1.3.x-sgw-tools-php';
 
 =head1 DESCRIPTION
 

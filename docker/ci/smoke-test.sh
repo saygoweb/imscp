@@ -29,6 +29,14 @@ for unit in mariadb imscp_panel imscp_daemon nginx apache2; do
 done
 log "services up"
 
+# No tool is installed in the CI image, so no tools PHP-FPM instance may exist.
+if docker exec "$CONTAINER" sh -c 'ls -d /etc/php/*-imscp_tools 2>/dev/null' | grep -q .; then
+    die "a tools PHP-FPM instance exists although no tool is installed"
+fi
+docker exec "$CONTAINER" test -f /etc/nginx/imscp_fastcgi_params.conf \
+    || die "/etc/nginx/imscp_fastcgi_params.conf is missing"
+log "no tools PHP-FPM instance; fastcgi params in place"
+
 docker exec "$CONTAINER" sh -c \
     'mysql --batch --skip-column-names -e "SELECT COUNT(*) FROM admin" "$(sed -n "s/^DATABASE_NAME[[:space:]]*=[[:space:]]*//p" /etc/imscp/imscp.conf)"' \
     >/dev/null || die "the i-MSCP database does not answer"
