@@ -55,6 +55,7 @@ use iMSCP::Stepper qw/ startDetail endDetail step /;
 use iMSCP::SystemUser;
 use iMSCP::TemplateParser qw/ replaceBloc process getBloc /;
 use Net::LibIDN qw/ idn_to_ascii idn_to_unicode /;
+use Package::FrontEnd::ToolsPhp;
 use Servers::httpd;
 use Servers::mta;
 use Servers::named;
@@ -157,6 +158,10 @@ EOT
 
         0;
     } );
+    # Every package's install() has run, so every tool has declared its PHP.
+    $rs ||= $events->register( 'afterSetupInstallPackages', sub {
+        Package::FrontEnd::ToolsPhp->getInstance()->apply();
+    } );
 }
 
 =item preinstall( )
@@ -255,41 +260,8 @@ sub dpkgPostInvokeTasks
 {
     my ( $self ) = @_;
 
-    if ( -f '/usr/local/sbin/imscp_panel' ) {
-        unless ( -f $self->{'config'}->{'PHP_FPM_BIN_PATH'} ) {
-            # Cover case where administrator removed the package
-            # That should never occurs but...
-            my $rs = $self->stopPhpFpm();
-            $rs ||= iMSCP::File->new(
-                filename => '/usr/local/sbin/imscp_panel'
-            )->delFile();
-            return $rs;
-        }
-
-        my $v1 = $self->getFullPhpVersionFor(
-            $self->{'config'}->{'PHP_FPM_BIN_PATH'}
-        );
-        my $v2 = $self->getFullPhpVersionFor(
-            '/usr/local/sbin/imscp_panel'
-        );
-        if ( $v1 eq $v2 ) {
-            debug( sprintf(
-                "i-MSCP frontEnd PHP-FPM binary is up-to-date: %s", $v2
-            ));
-            return 0;
-        }
-
-        debug( sprintf(
-            "Updating i-MSCP frontEnd PHP-FPM binary from version %s to version %s",
-            $v2,
-            $v1
-        ));
-    }
-
-    my $rs = $self->_copyPhpBinary();
-    return $rs if $rs || !-f '/usr/local/etc/imscp_panel/php-fpm.conf';
-
-    $rs ||= $self->startPhpFpm();
+    my $rs = $self->_dpkgPostInvokePanel();
+    $rs ||= Package::FrontEnd::ToolsPhp->getInstance()->dpkgPostInvokeTasks();
 }
 
 =item uninstall( )
@@ -305,6 +277,7 @@ sub uninstall
     my ( $self ) = @_;
 
     my $rs = $self->{'events'}->trigger( 'beforeFrontEndUninstall' );
+    $rs ||= Package::FrontEnd::ToolsPhp->getInstance()->uninstall();
     $rs ||= $self->_deconfigurePHP();
     $rs ||= $self->_deconfigureHTTPD();
     $rs ||= $self->_deleteMasterWebUser();
@@ -900,6 +873,56 @@ sub buildConfFile
 =head1 PRIVATE METHODS
 
 =over 4
+
+=item _dpkgPostInvokePanel( )
+
+ Update the panel's PHP-FPM binary (imscp_panel) when the distribution's
+ PHP-FPM package changed, and start it
+
+ Return int 0 on success, other on failure
+
+=cut
+
+sub _dpkgPostInvokePanel
+{
+    my ( $self ) = @_;
+
+    if ( -f '/usr/local/sbin/imscp_panel' ) {
+        unless ( -f $self->{'config'}->{'PHP_FPM_BIN_PATH'} ) {
+            # Cover case where administrator removed the package
+            # That should never occurs but...
+            my $rs = $self->stopPhpFpm();
+            $rs ||= iMSCP::File->new(
+                filename => '/usr/local/sbin/imscp_panel'
+            )->delFile();
+            return $rs;
+        }
+
+        my $v1 = $self->getFullPhpVersionFor(
+            $self->{'config'}->{'PHP_FPM_BIN_PATH'}
+        );
+        my $v2 = $self->getFullPhpVersionFor(
+            '/usr/local/sbin/imscp_panel'
+        );
+        if ( $v1 eq $v2 ) {
+            debug( sprintf(
+                "i-MSCP frontEnd PHP-FPM binary is up-to-date: %s", $v2
+            ));
+            return 0;
+        }
+
+        debug( sprintf(
+            "Updating i-MSCP frontEnd PHP-FPM binary from version %s to version %s",
+            $v2,
+            $v1
+        ));
+    }
+
+    my $rs = $self->_copyPhpBinary();
+    return $rs if $rs || !-f '/usr/local/etc/imscp_panel/php-fpm.conf';
+
+    $rs ||= $self->startPhpFpm();
+}
 
 =item getPhpFpmTplVars( )
 
