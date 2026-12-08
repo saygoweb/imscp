@@ -271,8 +271,8 @@ sub _distroUnit
     }
 
     croak( sprintf(
-        "Couldn't find the %s systemd unit to derive the %s PHP-FPM instance from",
-        $unit, $self->serviceName()
+        "Couldn't find the %s systemd unit to derive the %s PHP-FPM instance from (looked in %s)",
+        $unit, $self->serviceName(), join( ', ', @{ $self->{'distroUnitDirs'} } )
     ));
 }
 
@@ -298,6 +298,11 @@ sub _deriveUnit
         # The socket helper owns the version-generic /run/php/php-fpm.sock; a
         # second master must not fight the distribution's over it.
         next if $line =~ /php-fpm-socket-helper/;
+
+        # Type=notify needs no PIDFile, and the distribution's pid file is not
+        # ours. A RuntimeDirectory=php here would make systemd delete /run/php
+        # when this instance stops, under the distribution's master.
+        next if $line =~ /^\s*(?:PIDFile|RuntimeDirectory(?:Mode|Preserve)?)\s*=/;
 
         $line =~ s/^(Description=.*?)\s*$/$1 ($self->{'name'})\n/;
 

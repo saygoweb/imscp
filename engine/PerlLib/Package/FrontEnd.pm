@@ -260,8 +260,10 @@ sub dpkgPostInvokeTasks
 {
     my ( $self ) = @_;
 
+    # Each step runs whether or not the other failed.
     my $rs = $self->_dpkgPostInvokePanel();
-    $rs ||= Package::FrontEnd::ToolsPhp->getInstance()->dpkgPostInvokeTasks();
+    my $rs2 = Package::FrontEnd::ToolsPhp->getInstance()->dpkgPostInvokeTasks();
+    $rs || $rs2;
 }
 
 =item uninstall( )

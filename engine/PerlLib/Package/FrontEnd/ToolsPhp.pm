@@ -137,7 +137,9 @@ sub apply
 =item dpkgPostInvokeTasks( )
 
  Restart every tools instance whose PHP package changed since it was last
- started. Runs outside setup: nothing is declared, nothing is removed.
+ started. Runs outside setup: nothing is declared, nothing is removed. An
+ instance whose PHP version is no longer installed is left to the next setup
+ run; one that fails to restart does not keep the others from restarting.
 
  Return int 0 on success, other on failure
 
@@ -147,23 +149,32 @@ sub dpkgPostInvokeTasks
 {
     my ( $self ) = @_;
 
-    local $@;
-    eval {
-        for my $instance ( $self->_find()) {
-            my $installed = $self->{'packageVersion'}->( $instance->version()) // '';
-            next if $installed eq ( _read( $instance->confDir() . "/$RECORD" ) // '' );
-
-            debug( sprintf( "Restarting %s: PHP package changed", $instance->serviceName()));
-            $self->_emptyCache( $_ ) for $instance->pools();
-            $instance->restart();
-            _spew( $instance->confDir() . "/$RECORD", $installed );
+    my $rs = 0;
+    for my $instance ( $self->_find()) {
+        unless ( -x "$self->{'sbinDir'}/php-fpm" . $instance->version() ) {
+            debug( sprintf(
+                "Skipping %s: PHP %s is not installed any more", $instance->serviceName(), $instance->version()
+            ));
+            next;
         }
-    };
-    if ( $@ ) {
-        error( $@ );
-        return 1;
+
+        local $@;
+        eval {
+            my $installed = $self->{'packageVersion'}->( $instance->version()) // '';
+            if ( $installed ne ( _read( $instance->confDir() . "/$RECORD" ) // '' ) ) {
+                debug( sprintf( "Restarting %s: PHP package changed", $instance->serviceName()));
+                $self->_emptyCache( $_ ) for $instance->pools();
+                $instance->restart();
+                _spew( $instance->confDir() . "/$RECORD", $installed );
+            }
+        };
+        if ( $@ ) {
+            error( sprintf( "Couldn't restart %s: %s", $instance->serviceName(), $@ ));
+            $rs = 1;
+        }
     }
-    0;
+
+    $rs;
 }
 
 =item uninstall( )
@@ -279,15 +290,29 @@ sub _apply
 
     make_path( $self->{'runDir'}, { mode => 0755 } );
 
+    # The root and its parents must stay reachable by the front-end user; only
+    # each tool's leaf is private.
+    make_path( $self->{'cacheRoot'}, { mode => 0755 } );
+    chmod( 0755, $self->{'cacheRoot'} ) or die( "Couldn't chmod $self->{'cacheRoot'}: $!\n" );
+
     my @kept;
     for my $version ( sort keys %byVersion ) {
         my $instance = $self->_instance( $version );
-        $instance->ensure(
-            php_ini  => $phpIni,
-            fpm_conf => $fpmConf,
-            vars     => { PHP_VERSION => $version, RUN_DIR => $self->{'runDir'}, FPM_DIR => $instance->fpmDir() },
-            rewrite  => 1
-        );
+        local $@;
+        eval {
+            $instance->ensure(
+                php_ini  => $phpIni,
+                fpm_conf => $fpmConf,
+                vars     => {
+                    %{ $vars },
+                    PHP_VERSION => $version,
+                    RUN_DIR     => $self->{'runDir'},
+                    FPM_DIR     => $instance->fpmDir()
+                },
+                rewrite  => 1
+            );
+            1;
+        } or die( sprintf( "The %s tool needs PHP %s: %s", join( ', ', @{ $byVersion{$version} } ), $version, $@ ));
 
         my %wanted = map { $_ => 1 } @{ $byVersion{$version} };
         for my $tool ( @{ $byVersion{$version} } ) {
@@ -310,6 +335,14 @@ sub _apply
         push @kept, $instance;
     }
 
+    # Stop every running instance, kept and stale, before starting any: a tool
+    # that moved version has its socket path served by the old master until it
+    # stops, and FPM unlinks its listen sockets on shutdown, so stopping the old
+    # master after starting the new one would take the new socket with it.
+    for my $instance ( $self->_find()) {
+        $instance->stop() if $instance->isRunning();
+    }
+
     # Instances of versions no tool asked for this run.
     for my $instance ( $self->_find()) {
         next if $byVersion{ $instance->version() };
@@ -325,12 +358,26 @@ sub _apply
         closedir( $dh );
     }
 
+    # Start each kept instance; one that fails does not keep the others down.
+    # The package version is recorded only for an instance that started, so
+    # dpkgPostInvokeTasks() tries again for the others.
+    my @failed;
     for my $instance ( @kept ) {
-        $instance->enable();
-        $instance->restart();
-        _spew( $instance->confDir() . "/$RECORD", $self->{'packageVersion'}->( $instance->version()) // '' );
+        my $record = $instance->confDir() . "/$RECORD";
+        local $@;
+        eval {
+            !-e $record || unlink( $record ) or die( "Couldn't remove $record: $!\n" );
+            $instance->enable();
+            $instance->start();
+            _spew( $record, $self->{'packageVersion'}->( $instance->version()) // '' );
+            1;
+        } or do {
+            chomp( my $why = $@ );
+            push @failed, sprintf( "%s: %s", $instance->serviceName(), $why );
+        };
     }
 
+    die( sprintf( "Couldn't start the tools PHP-FPM instances:\n%s\n", join( "\n", @failed ))) if @failed;
     1;
 }
 

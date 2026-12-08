@@ -3,3 +3,6 @@
 
 include imscp_fastcgi_params.conf;
 fastcgi_pass imscp_php;
+
+# SECTION custom BEGIN.
+# SECTION custom END.

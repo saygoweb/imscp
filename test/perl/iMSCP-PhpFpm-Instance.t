@@ -118,6 +118,28 @@ subtest 'no distribution unit at all dies clearly' => sub {
     like $@, qr/php8\.4-fpm\.service/, 'names the unit';
 };
 
+subtest 'no distribution unit: the message lists the directories searched' => sub {
+    my ( $root, $svc, $roots ) = sandbox();
+    unlink "$root/lib/systemd/system/php8.4-fpm.service";
+    my $i = iMSCP::PhpFpm::Instance->new( version => '8.4', name => 'imscp_tools', %{ $roots } );
+    ok !eval { $i->ensure( %tpl, rewrite => 1 ); 1 }, 'dies';
+    like $@, qr/\Q$root\E\/etc\/systemd\/system\b/, 'names /etc/systemd/system';
+    like $@, qr/\Q$root\E\/lib\/systemd\/system\b/, 'names /lib/systemd/system';
+};
+
+subtest 'PIDFile and RuntimeDirectory* are dropped from the derived unit' => sub {
+    my ( $root, $svc, $roots ) = sandbox();
+    ( my $unit = slurp( $fixture )) =~ s{^(Type=notify\n)}{$1PIDFile=/run/php/php8.4-fpm.pid\nRuntimeDirectory=php\nRuntimeDirectoryMode=0755\nRuntimeDirectoryPreserve=yes\n}m
+        or die 'fixture has no Type=notify line';
+    spew( "$root/lib/systemd/system/php8.4-fpm.service", $unit );
+    my $i = iMSCP::PhpFpm::Instance->new( version => '8.4', name => 'imscp_tools', %{ $roots } );
+    $i->ensure( %tpl, rewrite => 1 );
+    my $derived = slurp( $i->unitPath );
+    unlike $derived, qr/^PIDFile=/m, 'no PIDFile';
+    unlike $derived, qr/^RuntimeDirectory/m, 'no RuntimeDirectory, Mode or Preserve';
+    like $derived, qr/^Type=notify$/m, 'Type kept';
+};
+
 subtest 'a unit without --fpm-config dies' => sub {
     my ( $root, $svc, $roots ) = sandbox();
     spew( "$root/lib/systemd/system/php8.4-fpm.service", "[Service]\nExecStart=/usr/sbin/php-fpm8.4 --nodaemonize\n" );

@@ -23,6 +23,9 @@ subtest 'imscp_fastcgi.conf = params + the panel upstream' => sub {
     like $fastcgi, qr/^include\s+imscp_fastcgi_params\.conf;/m, 'imscp_fastcgi includes the params';
     like $fastcgi, qr/^fastcgi_pass\s+imscp_php;/m, 'and passes to the panel';
     unlike $fastcgi, qr/^fastcgi_param/m, 'no duplicated params';
+    like $fastcgi, qr/^fastcgi_pass\s+imscp_php;\n(?:.*\n)*?# SECTION custom BEGIN\.\n# SECTION custom END\.\n/m,
+        'imscp_fastcgi keeps its custom section, after the fastcgi_pass';
+    like $params, qr/^# SECTION custom BEGIN\.\n# SECTION custom END\.$/m, 'params have one too';
 };
 
 my %vars = (

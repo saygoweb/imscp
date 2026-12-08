@@ -25,7 +25,7 @@ use iMSCP::PhpFpm::Instance;
 
 {
     package RecordingService;
-    sub new { bless { calls => [], running => {} }, shift }
+    sub new { bless { calls => [], running => {}, fail => {} }, shift }
     sub isSystemd { 1 }
     sub getProvider { $_[0] }
     sub daemonReload { 0 }
@@ -34,6 +34,7 @@ use iMSCP::PhpFpm::Instance;
         *{$m} = sub {
             my ( $self, $name ) = @_;
             push @{ $self->{calls} }, [ $m, $name ];
+            die( "$m $name failed\n" ) if $self->{fail}{$m}{$name};
             $self->{running}{$name} = 1 if $m eq 'start' || $m eq 'restart';
             delete $self->{running}{$name} if $m eq 'stop';
             1;
@@ -126,8 +127,8 @@ subtest 'apply() builds one instance per version and one pool per tool' => sub {
     like $ini, qr/^opcache\.memory_consumption = 128$/m;
     like $ini, qr/^opcache\.max_accelerated_files = 20000$/m;
 
-    my %restarted = map { $_->[1] => 1 } grep { $_->[0] eq 'restart' } @{ $svc->{calls} };
-    ok $restarted{'php8.4-fpm-imscp_tools'} && $restarted{'php7.4-fpm-imscp_tools'}, 'both restarted';
+    my %started = map { $_->[1] => 1 } grep { $_->[0] eq 'start' } @{ $svc->{calls} };
+    ok $started{'php8.4-fpm-imscp_tools'} && $started{'php7.4-fpm-imscp_tools'}, 'both started';
     is slurp( $i84->confDir . '/.imscp-php-package-version' ), '1:8.4-1', 'package version recorded';
 };
 
@@ -220,6 +221,126 @@ subtest 'dpkgPostInvokeTasks restarts only on a package change and never removes
     is slurp( instance( $root, '8.4' )->confDir . '/.imscp-php-package-version' ), '1:8.4.2-1', 'recorded';
     ok !-e "$root/cache/imscp_tools/phpmyadmin/0123456789abcdef0123456789abcdef", 'cache emptied';
     is_deeply [ instance( $root, '8.4' )->pools ], [ 'phpmyadmin' ], 'pool kept';
+};
+
+# The same coordinator as a new setup (or dpkg) process: nothing declared.
+sub rerun
+{
+    my ( $tp ) = @_;
+    no warnings 'once';
+    my %attrs = %{ $tp };
+    undef $Package::FrontEnd::ToolsPhp::_instance;
+    Package::FrontEnd::ToolsPhp->getInstance( map { $_ => $attrs{$_} } grep { $_ ne 'tools' } keys %attrs );
+}
+
+subtest 'a tool moving version: every instance is stopped before any is started' => sub {
+    my ( $tp, $root, $svc ) = fresh();
+    $tp->addTool( 'roundcube', { version => '8.4' } );
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    $tp->addTool( 'monstaftp', { version => '7.4' } );
+    $tp->addTool( 'net2ftp', { version => '8.0' } );
+    is $tp->apply(), 0;
+
+    $tp = rerun( $tp );
+    $tp->addTool( 'roundcube', { version => '7.4' } );
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    $tp->addTool( 'monstaftp', { version => '7.4' } );
+    @{ $svc->{calls} } = ();
+    is $tp->apply(), 0, 'apply ok';
+
+    my @calls = grep { $_->[0] =~ /^(?:start|stop|restart)$/ } @{ $svc->{calls} };
+    my ( $lastStop ) = reverse grep { $calls[$_][0] eq 'stop' } 0 .. $#calls;
+    my ( $firstStart ) = grep { $calls[$_][0] eq 'start' } 0 .. $#calls;
+    ok defined $lastStop && defined $firstStart && $lastStop < $firstStart, 'all stops before the first start'
+        or diag explain \@calls;
+    is scalar( grep { $_->[0] eq 'restart' } @calls ), 0, 'no restart (a restart unlinks a socket another master holds)';
+    my %stopped = map { $_->[1] => 1 } grep { $_->[0] eq 'stop' } @calls;
+    ok $stopped{"php${_}-fpm-imscp_tools"}, "$_ stopped" for qw/ 7.4 8.0 8.4 /;
+    my %started = map { $_->[1] => 1 } grep { $_->[0] eq 'start' } @calls;
+    ok $started{"php${_}-fpm-imscp_tools"}, "$_ started" for qw/ 7.4 8.4 /;
+    ok !$started{'php8.0-fpm-imscp_tools'}, 'stale 8.0 not started';
+    ok !-e instance( $root, '8.0' )->confDir, 'stale 8.0 removed';
+    is_deeply [ instance( $root, '7.4' )->pools ], [ qw/ monstaftp roundcube / ], 'roundcube on 7.4';
+    is_deeply [ instance( $root, '8.4' )->pools ], [ 'phpmyadmin' ], 'and only there';
+};
+
+subtest 'an instance that fails to start does not stop the others' => sub {
+    my ( $tp, $root, $svc ) = fresh();
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    $tp->addTool( 'monstaftp', { version => '7.4' } );
+    $svc->{fail}{start}{'php7.4-fpm-imscp_tools'} = 1;
+    isnt $tp->apply(), 0, 'apply fails';
+    like iMSCP::Debug::getLastError(), qr/php7\.4-fpm-imscp_tools/, 'names the service';
+    ok $svc->isRunning( 'php8.4-fpm-imscp_tools' ), '8.4 started anyway';
+    ok -e instance( $root, '8.4' )->confDir . '/.imscp-php-package-version', '8.4 version recorded';
+    ok !-e instance( $root, '7.4' )->confDir . '/.imscp-php-package-version', '7.4 version not recorded';
+};
+
+subtest 'the cache root and its parents stay reachable; the tool leaf is private' => sub {
+    my $umask = umask( 022 );
+    my ( $tp, $root ) = fresh();
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    is $tp->apply(), 0;
+    umask( $umask );
+    my $mode = sub { sprintf( '%04o', ( stat( $_[0] ))[2] & 07777 ) };
+    is $mode->( "$root/cache" ), '0755', 'parent 0755';
+    is $mode->( "$root/cache/imscp_tools" ), '0755', 'cache root 0755';
+    is $mode->( "$root/cache/imscp_tools/phpmyadmin" ), '0700', 'leaf 0700';
+};
+
+subtest 'the instance php.ini has every placeholder rendered' => sub {
+    my ( $tp, $root ) = fresh();
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    is $tp->apply(), 0;
+    my $ini = slurp( instance( $root, '8.4' )->fpmDir . '/php.ini' );
+    unlike $ini, qr/\{[A-Z_]+\}/, 'no placeholder left';
+    like $ini, qr/^date\.timezone\s*=\s*UTC\s*$/m, 'timezone rendered';
+};
+
+subtest 'a missing distribution unit fails naming the tool, version and unit' => sub {
+    my ( $tp, $root ) = fresh();
+    unlink "$root/lib/systemd/system/php8.4-fpm.service" or die $!;
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    isnt $tp->apply(), 0, 'apply fails';
+    my $err = iMSCP::Debug::getLastError();
+    like $err, qr/phpmyadmin/, 'names the tool';
+    like $err, qr/PHP 8\.4/, 'and the version';
+    like $err, qr/php8\.4-fpm\.service/, 'and the unit';
+};
+
+subtest 'dpkgPostInvokeTasks skips an uninstalled version and restarts the others' => sub {
+    my %pkg = ( '7.4' => '1:7.4.1-1', '8.4' => '1:8.4.1-1' );
+    my ( $tp, $root, $svc ) = fresh( packageVersion => sub { $pkg{ $_[0] } } );
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    $tp->addTool( 'monstaftp', { version => '7.4' } );
+    is $tp->apply(), 0;
+
+    $tp = rerun( $tp );
+    delete $pkg{'7.4'};
+    unlink "$root/usr/sbin/php-fpm7.4" or die $!;
+    $svc->{fail}{restart}{'php7.4-fpm-imscp_tools'} = 1;
+    $pkg{'8.4'} = '1:8.4.2-1';
+    @{ $svc->{calls} } = ();
+    is $tp->dpkgPostInvokeTasks(), 0, 'no failure';
+    is_deeply [ grep { $_->[0] eq 'restart' } @{ $svc->{calls} } ], [ [ 'restart', 'php8.4-fpm-imscp_tools' ] ], 'only 8.4 restarted';
+    is slurp( instance( $root, '8.4' )->confDir . '/.imscp-php-package-version' ), '1:8.4.2-1', '8.4 recorded';
+};
+
+subtest 'dpkgPostInvokeTasks: one failing restart does not skip the others' => sub {
+    my %pkg = ( '7.4' => '1:7.4.1-1', '8.4' => '1:8.4.1-1' );
+    my ( $tp, $root, $svc ) = fresh( packageVersion => sub { $pkg{ $_[0] } } );
+    $tp->addTool( 'phpmyadmin', { version => '8.4' } );
+    $tp->addTool( 'monstaftp', { version => '7.4' } );
+    is $tp->apply(), 0;
+
+    $tp = rerun( $tp );
+    $pkg{$_} =~ s/\.1-1$/.2-1/ for keys %pkg;
+    $svc->{fail}{restart}{'php7.4-fpm-imscp_tools'} = 1;
+    @{ $svc->{calls} } = ();
+    isnt $tp->dpkgPostInvokeTasks(), 0, 'fails';
+    like iMSCP::Debug::getLastError(), qr/php7\.4-fpm-imscp_tools/, 'names the failing service';
+    ok grep( { $_->[0] eq 'restart' && $_->[1] eq 'php8.4-fpm-imscp_tools' } @{ $svc->{calls} } ), '8.4 still restarted';
+    is slurp( instance( $root, '8.4' )->confDir . '/.imscp-php-package-version' ), '1:8.4.2-1', '8.4 recorded';
 };
 
 subtest 'uninstall() removes every tools instance and the caches' => sub {
